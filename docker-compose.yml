@@ -1,0 +1,30 @@
+# Dryer project - Ignition dev gateway.
+# Runs in GitHub Codespaces or on CI runners only; nothing is installed on your PC.
+services:
+  gateway:
+    image: inductiveautomation/ignition:${IGNITION_VERSION:-8.3.11}
+    container_name: dryer-gateway
+    ports:
+      - "8088:8088"
+    environment:
+      ACCEPT_IGNITION_EULA: "Y"
+      GATEWAY_ADMIN_USERNAME: admin
+      GATEWAY_ADMIN_PASSWORD: ${GATEWAY_ADMIN_PASSWORD:-password}
+      IGNITION_EDITION: standard
+      TZ: UTC
+    command: >
+      -n dryer-dev
+      -m 1024
+    volumes:
+      # Project source lives in git and is mounted straight into the gateway.
+      - ./projects:/usr/local/bin/ignition/data/projects
+      - gateway-data:/usr/local/bin/ignition/data
+    healthcheck:
+      test: ["CMD", "health-check.sh", "-t", "3"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+
+volumes:
+  gateway-data:

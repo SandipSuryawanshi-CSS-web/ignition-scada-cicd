@@ -1,0 +1,6 @@
+*.gwbk
+*.modl
+.env
+gateway.log
+__pycache__/
+.resources/

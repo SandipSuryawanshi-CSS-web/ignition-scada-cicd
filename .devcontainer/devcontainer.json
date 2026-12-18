@@ -1,0 +1,14 @@
+{
+  "name": "Dryer Ignition Dev",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "forwardPorts": [8088],
+  "portsAttributes": {
+    "8088": { "label": "Ignition Gateway", "onAutoForward": "openBrowser" }
+  },
+  "postCreateCommand": "pip install -r ci/requirements.txt",
+  "postStartCommand": "docker compose up -d",
+  "hostRequirements": { "cpus": 4, "memory": "8gb" }
+}

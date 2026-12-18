@@ -1,0 +1,100 @@
+name: Dryer Ignition CI/CD
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  IGNITION_VERSION: "8.3.11"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12" }
+      - run: python ci/validate.py
+
+  gateway-smoke-test:
+    # Boots a throwaway Ignition gateway on GitHub's runner with the project mounted.
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Start gateway
+        # Ignition runs as a non-root user; let it write .resources into the mounted projects folder.
+        run: |
+          chmod -R a+rwX projects
+          docker compose up -d --wait --wait-timeout 600
+        env:
+          GATEWAY_ADMIN_PASSWORD: ${{ secrets.CI_GATEWAY_PASSWORD || 'ci-password-Ch4ngeMe!' }}
+      - name: Check gateway is running
+        run: curl -fsS http://localhost:8088/StatusPing | tee /dev/stderr | grep -q RUNNING
+      - name: Check project loaded without errors
+        run: |
+          docker logs dryer-gateway > gateway.log 2>&1
+          ! grep -E "ERROR.*(dryer|Project)" gateway.log
+      - name: Collect gateway logs
+        if: always()
+        run: |
+          docker logs dryer-gateway > gateway.log 2>&1 || true
+          docker inspect --format '{{json .State.Health}}' dryer-gateway > health.json 2>&1 || true
+          echo "----- last 80 log lines -----"; tail -n 80 gateway.log || true
+          echo "----- health check -----"; cat health.json || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gateway-log
+          path: |
+            gateway.log
+            health.json
+
+  deploy-dev:
+    # Runs ON the gateway host through a self-hosted runner (labels below). The runner only makes
+    # outbound connections to GitHub, so no inbound port is opened for CI/CD.
+    # Safe deploy: lock the config scan, mirror the files, then rescan (which releases the lock).
+    # Opt-in: set the repository variable DEPLOY_ENABLED=true once a runner is registered.
+    # Pull requests never deploy, so code from forks never reaches the self-hosted runner.
+    if: vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: gateway-smoke-test
+    runs-on: [self-hosted, windows, ignition-dev]
+    environment: dev
+    env:
+      PROJECTS_DIR: ${{ vars.GATEWAY_PROJECTS_DIR || 'C:\Program Files\Inductive Automation\Ignition\data\projects' }}
+      # The ci-deploy API key only works over HTTPS. The gateway uses a self-signed certificate
+      # on localhost, so curl.exe -k is used; replace it with a trusted certificate later.
+      GATEWAY_URL: https://localhost:8043
+    steps:
+      - uses: actions/checkout@v7
+      - name: Acquire scan lock
+        shell: powershell
+        run: |
+          curl.exe -fsS -k -X POST -H "X-Ignition-API-Token: ${{ secrets.GATEWAY_API_TOKEN }}" `
+            -H "Content-Type: application/json" -d '{\"acquireTimeout\":10,\"holdTimeout\":60}' `
+            "$env:GATEWAY_URL/data/api/v1/scan-lock/config"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Mirror project files
+        shell: powershell
+        run: |
+          robocopy "projects\dryer" "$env:PROJECTS_DIR\dryer" /MIR /NFL /NDL /NP
+          if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE } else { exit 0 }
+      - name: Rescan projects (releases the lock)
+        if: always()
+        shell: powershell
+        run: |
+          curl.exe -fsS -k -X POST -H "X-Ignition-API-Token: ${{ secrets.GATEWAY_API_TOKEN }}" `
+            "$env:GATEWAY_URL/data/api/v1/scan/projects"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Show scan status
+        shell: powershell
+        run: |
+          Start-Sleep -Seconds 5
+          curl.exe -fsS -k -H "X-Ignition-API-Token: ${{ secrets.GATEWAY_API_TOKEN }}" `
+            "$env:GATEWAY_URL/data/api/v1/scan/projects"
+
+  # test and prod: add deploy-test / deploy-prod jobs (same steps, their own runner labels and
+  # environments, prod with Required reviewers) once those gateways exist.
